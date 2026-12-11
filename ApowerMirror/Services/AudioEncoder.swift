@@ -238,6 +238,7 @@ public final class AudioEncoder {
             }
 
             _ = blockBuffer
+            guard convertStatus == noErr else { return }
 
             // 6. Drain normalized PCM buffer into AAC encoder
             self.drainPcmBuffer()
@@ -395,7 +396,7 @@ public final class AudioEncoder {
             mReserved: 0
         )
 
-        var status = AudioConverterNew(&source, &target, &pcmConverter)
+        let status = AudioConverterNew(&source, &target, &pcmConverter)
         if status != noErr {
             NSLog("[AudioEncoder] Failed to create pcmConverter: %d (inFormat: sr=%.0f, ch=%d, flags=0x%x, bits=%d)",
                   status, source.mSampleRate, source.mChannelsPerFrame, source.mFormatFlags, source.mBitsPerChannel)
@@ -452,6 +453,7 @@ public final class AudioEncoder {
             mReserved: 0
         )
 
+        #if os(iOS)
         var description = AudioClassDescription(
             mType: kAudioEncoderComponentType,
             mSubType: kAudioFormatMPEG4AAC,
@@ -469,6 +471,11 @@ public final class AudioEncoder {
         if status != noErr {
             status = AudioConverterNew(&sourceFormat, &destinationFormat, &aacConverter)
         }
+        #else
+        // macOS does not expose the iOS software-codec manufacturer constant.
+        // Let CoreAudio select its AAC encoder for the host regression executable.
+        let status = AudioConverterNew(&sourceFormat, &destinationFormat, &aacConverter)
+        #endif
 
         guard status == noErr, let converter = aacConverter else {
             NSLog("[AudioEncoder] AAC AudioConverter initialization failed with status: %d", status)
