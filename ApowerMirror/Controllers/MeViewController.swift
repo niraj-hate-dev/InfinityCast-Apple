@@ -43,6 +43,9 @@ public final class MeViewController: UIViewController {
         aboutCard.addTarget(self, action: #selector(openAbout), for: .touchUpInside)
 
         cardsStack.addArrangedSubview(settingsCard)
+        let microphoneCard = MeMenuCard(title: "Windows Microphone Test", systemImageName: "mic.fill")
+        microphoneCard.addTarget(self, action: #selector(openMicrophoneTest), for: .touchUpInside)
+        cardsStack.addArrangedSubview(microphoneCard)
         cardsStack.addArrangedSubview(developerCard)
         cardsStack.addArrangedSubview(aboutCard)
 
@@ -59,6 +62,10 @@ public final class MeViewController: UIViewController {
 
     @objc private func openSettings() {
         navigationController?.pushViewController(StreamSettingsViewController(), animated: true)
+    }
+
+    @objc private func openMicrophoneTest() {
+        navigationController?.pushViewController(PCMicrophoneViewController(), animated: true)
     }
 
     @objc private func openDeveloper() {

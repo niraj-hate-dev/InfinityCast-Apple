@@ -243,6 +243,8 @@
 	<string>When you share your location with this app, your WiFi information will be displayed on the home page and you will be able to search for available devices around you to cast your screen.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>ApowerMirror needs access to the microphone to enable audio features.</string>
+	<key>NSMicrophoneInjectionUsageDescription</key>
+	<string>Send your Windows microphone audio into compatible voice chats when you enable the microphone test.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>ApowerMirror needs to access your photo library to manage your photos</string>
 	<key>NSUserTrackingUsageDescription</key>
