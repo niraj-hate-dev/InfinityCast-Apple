@@ -33,6 +33,11 @@ jobs:
       - name: Generate Xcode Project
         run: xcodegen generate
 
+      - name: Check audio route transitions
+        run: |
+          xcrun swiftc -parse-as-library ApowerMirrorUpload/Encoder/AudioEncoder.swift Tests/AudioRouteRegression.swift -o /tmp/infinitycast-audio-test
+          /tmp/infinitycast-audio-test
+
       - name: Build Native App & Extension
         run: |
           set -o pipefail

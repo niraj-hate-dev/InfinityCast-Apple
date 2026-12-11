@@ -446,7 +446,7 @@ open class WXHomeViewController: UIViewController, ScreenRecorderManagerDelegate
     @objc private func handlePickerTouchDown() {
         lastErrorMessage = nil
         SilentAudioKeepAlive.shared.start()
-        hintLabel.text = "Select 'Start Broadcast' on the iOS prompt..."
+        hintLabel.text = "For game voice chat, set broadcast Microphone OFF, then Start Broadcast. Keep the game mic ON."
     }
 
     @objc public func handleStopAction() {

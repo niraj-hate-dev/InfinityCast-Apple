@@ -63,7 +63,9 @@ public final class BroadcastPickerManager {
         }
         let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 64, height: 64))
         picker.preferredExtension = extensionBundleId
-        picker.showsMicrophoneButton = false
+        // Let users explicitly turn broadcast mic OFF while the game owns its microphone.
+        // Hiding this control does not disable ReplayKit's previously selected mic state.
+        picker.showsMicrophoneButton = true
         picker.autoresizingMask = [.flexibleTopMargin, .flexibleLeftMargin]
         
         // Keep in view hierarchy with minimal opacity so touch events can be synthesized
@@ -84,7 +86,6 @@ public final class BroadcastPickerManager {
 
         // Recursively search the internal view hierarchy of RPSystemBroadcastPickerView
         if let button = findButton(in: picker) {
-            button.sendActions(for: .allTouchEvents)
             button.sendActions(for: .touchUpInside)
             NSLog("[BroadcastPickerManager] Programmatically triggered RPSystemBroadcastPickerView modal for %@", extensionBundleId)
             return
