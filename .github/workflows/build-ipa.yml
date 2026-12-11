@@ -38,6 +38,11 @@ jobs:
           xcrun swiftc -parse-as-library ApowerMirrorUpload/Encoder/AudioEncoder.swift Tests/AudioRouteRegression.swift -o /tmp/infinitycast-audio-test
           /tmp/infinitycast-audio-test
 
+      - name: Check microphone listener startup
+        run: |
+          xcrun swiftc -swift-version 5 -parse-as-library ApowerMirror/Services/PCMicrophoneListener.swift Tests/MicrophoneListenerRegression.swift -o /tmp/infinitycast-mic-listener-test
+          /tmp/infinitycast-mic-listener-test
+
       - name: Build Native App & Extension
         run: |
           set -o pipefail

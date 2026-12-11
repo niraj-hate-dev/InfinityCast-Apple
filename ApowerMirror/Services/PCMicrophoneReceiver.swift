@@ -70,10 +70,7 @@ final class PCMicrophoneReceiver {
             }
         }
         do {
-            let parameters = NWParameters.tcp
-            // usbmuxd connects on the phone's loopback interface; never expose mic input on Wi-Fi.
-            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 25336)
-            let server = try NWListener(using: parameters, on: 25336)
+            let server = try PCMicrophoneListener.make()
             server.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
             server.stateUpdateHandler = { [weak self, weak server] state in
                 guard let self = self, let server = server, self.listener === server else { return }
