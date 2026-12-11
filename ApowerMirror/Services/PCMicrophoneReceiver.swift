@@ -21,6 +21,8 @@ final class PCMicrophoneReceiver {
     private var statusSending = false
     private var interrupted = false
     private var wasAvailable = false
+    private var listenerReady = false
+    private var setupError: String?
     private(set) var enabled = false
     private(set) var message = "Off"
 
@@ -33,11 +35,20 @@ final class PCMicrophoneReceiver {
                   let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
             self.interrupted = raw == AVAudioSession.InterruptionType.began.rawValue
             self.clearPlayback()
+            self.engine.stop()
+            if self.enabled { self.sendStatus() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.microphoneInjectionCapabilitiesChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self = self, self.enabled else { return }
+            self.sendStatus()
         }
     }
 
     var available: Bool {
-        enabled && !interrupted &&
+        enabled && listenerReady && setupError == nil && !interrupted &&
         AVAudioApplication.shared.microphoneInjectionPermission == .granted &&
         AVAudioSession.sharedInstance().isMicrophoneInjectionAvailable
     }
@@ -45,29 +56,51 @@ final class PCMicrophoneReceiver {
     @MainActor func enable() async {
         guard !enabled else { return }
         let permission = await AVAudioApplication.requestMicrophoneInjectionPermission()
-        guard permission == .granted else {
-            message = "Permission unavailable. Enable Settings > Accessibility > Audio & Visual > Add Audio in Calls, and allow InfinityCast."
-            return
+        setupError = nil
+        // Keep transport diagnostics available even when iOS cannot enable injection.
+        // Permission/audio failures must not masquerade as a missing USB receiver.
+        if permission == .granted {
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, options: [.mixWithOthers])
+                try session.setPreferredMicrophoneInjectionMode(.spokenAudio)
+                try session.setActive(true)
+            } catch {
+                setupError = "Audio setup failed: \(error.localizedDescription). Disable and enable the test to retry."
+            }
         }
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, options: [.mixWithOthers])
-            try session.setPreferredMicrophoneInjectionMode(.spokenAudio)
-            try session.setActive(true)
             let parameters = NWParameters.tcp
             // usbmuxd connects on the phone's loopback interface; never expose mic input on Wi-Fi.
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 25336)
-            let server = try NWListener(using: parameters)
+            let server = try NWListener(using: parameters, on: 25336)
             server.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-            server.stateUpdateHandler = { [weak self] state in
-                if case .failed(let error) = state {
-                    self?.stop()
-                    self?.message = "USB listener failed: \(error.localizedDescription)"
+            server.stateUpdateHandler = { [weak self, weak server] state in
+                guard let self = self, let server = server, self.listener === server else { return }
+                switch state {
+                case .ready:
+                    guard server.port?.rawValue == 25336 else {
+                        self.stop()
+                        self.message = "USB receiver opened an unexpected port. Disable and retry."
+                        return
+                    }
+                    self.listenerReady = true
+                    self.sendStatus()
+                case .waiting(let error):
+                    self.listenerReady = false
+                    self.message = "USB listener waiting: \(error.localizedDescription)"
+                case .failed(let error):
+                    self.stop()
+                    self.message = "USB listener failed: \(error.localizedDescription)"
+                default: break
                 }
             }
             listener = server
             enabled = true
-            message = "Waiting for Windows microphone test"
+            interrupted = false
+            wasAvailable = false
+            received = 0
+            message = "Opening USB microphone port 25336..."
             server.start(queue: .main)
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.sendStatus() }
         } catch {
@@ -78,12 +111,17 @@ final class PCMicrophoneReceiver {
 
     func stop() {
         enabled = false
+        listenerReady = false
+        setupError = nil
         timer?.invalidate(); timer = nil
         listener?.cancel(); listener = nil
         client?.cancel(); client = nil
         pending.removeAll()
         clearPlayback()
         engine.stop()
+        interrupted = false
+        wasAvailable = false
+        statusSending = false
         try? AVAudioSession.sharedInstance().setPreferredMicrophoneInjectionMode(.none)
         message = "Off"
     }
@@ -121,10 +159,23 @@ final class PCMicrophoneReceiver {
     }
 
     private func sendStatus() {
+        guard enabled, listenerReady else { return }
         let ready = available
         if ready != wasAvailable { clearPlayback(); wasAvailable = ready }
-        message = ready ? "Compatible voice chat available; received \(received) audio packets" :
-            "Waiting for compatible voice chat. Open Free Fire and enable its microphone."
+        let permission = AVAudioApplication.shared.microphoneInjectionPermission
+        if permission != .granted {
+            message = "Microphone injection permission unavailable. Check Add Audio in Calls in iPhone Settings."
+        } else if let error = setupError {
+            message = error
+        } else if interrupted {
+            message = "Audio session interrupted; Windows microphone is not being sent."
+        } else if client == nil {
+            message = "USB receiver ready on port 25336. Start InfinityCast-MicTest.exe."
+        } else if !ready {
+            message = "USB connected; no compatible voice chat exposed by iOS. Open Free Fire and enable voice chat."
+        } else {
+            message = "iOS injection available; submitted \(received) audio packets. Confirm a teammate can hear the PC mic."
+        }
         guard let client = client, !statusSending else { return }
         let object: [String: Any] = ["protocol": 1, "available": ready, "message": message,
                                      "received": received, "sampleRate": 24000]
