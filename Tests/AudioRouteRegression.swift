@@ -7,6 +7,12 @@ import AudioToolbox
 @main
 struct AudioRouteRegression {
     static func main() {
+        let rates = [AudioValueRange(mMinimum: 32000, mMaximum: 32000),
+                     AudioValueRange(mMinimum: 64000, mMaximum: 64000)]
+        precondition(AudioEncoder.selectBitrate(preferred: 256000, ranges: rates) == 64000)
+        precondition(AudioEncoder.selectBitrate(preferred: 48000, ranges: rates) == 32000)
+        precondition(AudioEncoder.selectBitrate(preferred: 16000, ranges: rates) == 32000)
+        precondition(AudioEncoder.selectBitrate(preferred: 64000, ranges: []) == nil)
         let lock = NSLock()
         var packets: [Data] = []
         let encoder = AudioEncoder { packet in

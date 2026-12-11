@@ -23,6 +23,8 @@ public final class AudioEncoder {
 
     private final class InputTracker {
         var offset: Int = 0
+        var baseAddress: UnsafePointer<UInt8>?
+        var byteCount: Int = 0
     }
 
     // MARK: - State
@@ -301,10 +303,12 @@ public final class AudioEncoder {
                     ioNumberDataPackets.pointee = 0
                     return -1
                 }
-                let state = inUserData.assumingMemoryBound(to: (UnsafePointer<UInt8>, Int, InputTracker).self).pointee
-                let basePtr = state.0
-                let totalBytes = state.1
-                let tracker = state.2
+                let tracker = Unmanaged<InputTracker>.fromOpaque(inUserData).takeUnretainedValue()
+                guard let basePtr = tracker.baseAddress else {
+                    ioNumberDataPackets.pointee = 0
+                    return -1
+                }
+                let totalBytes = tracker.byteCount
 
                 let remainingBytes = totalBytes - tracker.offset
                 if remainingBytes < 4 {
@@ -332,15 +336,18 @@ public final class AudioEncoder {
 
             let convStatus = self.pcmBuffer.withUnsafeBytes { rawBytes -> OSStatus in
                 guard let basePtr = rawBytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
-                var state = (basePtr, self.pcmBuffer.count, tracker)
-                return AudioConverterFillComplexBuffer(
+                tracker.baseAddress = basePtr
+                tracker.byteCount = rawBytes.count
+                // The callback is synchronous; both the object and PCM storage remain alive
+                // for the entire converter call. Never expose a tuple containing ARC references.
+                return withExtendedLifetime(tracker) { AudioConverterFillComplexBuffer(
                     converter,
                     inputProc,
-                    &state,
+                    Unmanaged.passUnretained(tracker).toOpaque(),
                     &ioOutputDataPackets,
                     &outAbl,
                     &packetDesc
-                )
+                ) }
             }
 
             // CRITICAL: Consume ONLY what AudioConverter actually read from the ring buffer!
@@ -482,13 +489,36 @@ public final class AudioEncoder {
             return false
         }
 
-        var bitrate: UInt32 = 256_000 // 256 kbps Studio Master Quality
-        AudioConverterSetProperty(
+        // A 256 kbps request is invalid for some low-rate voice-chat formats.
+        // Query ranges for this exact AAC configuration, not all codec-supported rates.
+        var rangeBytes: UInt32 = 0
+        var ranges: [AudioValueRange] = []
+        if AudioConverterGetPropertyInfo(converter, kAudioConverterApplicableEncodeBitRates,
+                                         &rangeBytes, nil) == noErr,
+           rangeBytes > 0, rangeBytes % UInt32(MemoryLayout<AudioValueRange>.stride) == 0 {
+            ranges = Array(repeating: AudioValueRange(mMinimum: 0, mMaximum: 0),
+                           count: Int(rangeBytes) / MemoryLayout<AudioValueRange>.stride)
+            let rangeStatus = ranges.withUnsafeMutableBytes { bytes in
+                AudioConverterGetProperty(converter, kAudioConverterApplicableEncodeBitRates,
+                                          &rangeBytes, bytes.baseAddress!)
+            }
+            if rangeStatus != noErr { ranges.removeAll() }
+        }
+        // Conservative voice-rate target; preserve the existing 256 kbps at 44.1/48 kHz.
+        let preferred = sampleRate >= 44100 ? 256000.0 : sampleRate * 4.0
+        var bitrate = Self.selectBitrate(preferred: preferred, ranges: ranges) ?? UInt32(preferred)
+        let bitrateStatus = AudioConverterSetProperty(
             converter,
             kAudioConverterEncodeBitRate,
             UInt32(MemoryLayout<UInt32>.size),
             &bitrate
         )
+        guard bitrateStatus == noErr else {
+            NSLog("[AudioEncoder] Unsupported AAC bitrate %u at %.0f Hz: %d", bitrate, sampleRate, bitrateStatus)
+            AudioConverterDispose(converter)
+            self.aacConverter = nil
+            return false
+        }
 
         var quality: UInt32 = kAudioConverterQuality_Max // Full 20kHz frequency response & transparent acoustics
         AudioConverterSetProperty(
@@ -498,8 +528,21 @@ public final class AudioEncoder {
             &quality
         )
 
-        NSLog("[AudioEncoder] Initialized AAC-LC encoder: %.0f Hz, 2 channels, 256 kbps (Max Quality)", sampleRate)
+        var bitrateSize = UInt32(MemoryLayout<UInt32>.size)
+        _ = AudioConverterGetProperty(converter, kAudioConverterEncodeBitRate, &bitrateSize, &bitrate)
+        NSLog("[AudioEncoder] Initialized AAC-LC encoder: %.0f Hz, 2 channels, %u bps", sampleRate, bitrate)
         return true
+    }
+
+    // Prefer a supported value at/below the target; otherwise use the lowest available value.
+    static func selectBitrate(preferred: Double, ranges: [AudioValueRange]) -> UInt32? {
+        let valid = ranges.filter {
+            $0.mMinimum.isFinite && $0.mMaximum.isFinite && $0.mMinimum > 0 &&
+            $0.mMaximum >= $0.mMinimum && $0.mMaximum <= Double(UInt32.max)
+        }
+        let below = valid.filter { $0.mMinimum <= preferred }.map { min(preferred, $0.mMaximum) }
+        guard let selected = below.max() ?? valid.map({ $0.mMinimum }).min() else { return nil }
+        return UInt32(selected)
     }
 
     // MARK: - ADTS Framing (matching ASM @ 0xe56c)
