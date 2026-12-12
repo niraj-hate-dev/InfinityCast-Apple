@@ -1,4 +1,5 @@
 import UIKit
+import MediaPlayer
 
 final class PCMicrophoneViewController: UIViewController {
     private let status = UILabel()
@@ -12,12 +13,16 @@ final class PCMicrophoneViewController: UIViewController {
         view.backgroundColor = .systemBackground
         let instructions = UILabel()
         instructions.numberOfLines = 0
-        instructions.text = "Experimental Free Fire test (iOS 18.2+).\n\n1. Enable Settings > Accessibility > Audio & Visual > Add Audio in Calls.\n2. Enable this test and allow permission.\n3. Connect USB and start InfinityCast-MicTest.exe on Windows.\n4. Open Free Fire and turn on voice chat.\n\nUse headphones. iOS may play the injected voice locally too. Compatible status is not proof teammates hear you; confirm with a friend. Stop the Windows test to mute immediately."
+        instructions.text = "1. Turn on Add Audio in Calls in Settings > Accessibility > Audio & Visual.\n2. Enable this test and start the Windows mic over USB.\n3. Open Free Fire and leave voice chat on.\n\nTo reduce echo, use PC headphones and lower iPhone volume here or with the volume buttons during chat. The phone mic stays active. Stop the Windows test to mute the PC mic."
+        let label = UILabel()
+        label.text = "iPhone output volume"
+        let volume = MPVolumeView()
+        volume.heightAnchor.constraint(equalToConstant: 36).isActive = true
         status.numberOfLines = 0
         toggle.setTitle("Enable microphone test", for: .normal)
         toggle.addTarget(self, action: #selector(toggleTest), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [instructions, status, toggle])
-        stack.axis = .vertical; stack.spacing = 20
+        let stack = UIStackView(arrangedSubviews: [instructions, label, volume, status, toggle])
+        stack.axis = .vertical; stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
         NSLayoutConstraint.activate([

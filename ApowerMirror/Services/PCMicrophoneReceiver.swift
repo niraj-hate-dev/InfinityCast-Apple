@@ -23,6 +23,31 @@ final class PCMicrophoneReceiver {
     private var wasAvailable = false
     private var listenerReady = false
     private var setupError: String?
+    private var retryAfter: TimeInterval = 0
+    private var restoring = false
+    private var played: UInt64 = 0
+    private var lastProgress: TimeInterval = 0
+
+    private func restoreAudio() {
+        guard !restoring, !interrupted,
+              AVAudioApplication.shared.microphoneInjectionPermission == .granted else { return }
+        restoring = true
+        defer { restoring = false }
+        retryAfter = ProcessInfo.processInfo.systemUptime + 2
+        clearPlayback()
+        engine.stop()
+        do {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback || !session.categoryOptions.contains(.mixWithOthers) {
+                try session.setCategory(.playback, options: [.mixWithOthers])
+            }
+            try session.setActive(true)
+            try session.setPreferredMicrophoneInjectionMode(.spokenAudio)
+            setupError = nil
+        } catch {
+            setupError = "Retrying audio: \(error.localizedDescription)"
+        }
+    }
     private(set) var enabled = false
     private(set) var message = "Off"
 
@@ -36,7 +61,16 @@ final class PCMicrophoneReceiver {
             self.interrupted = raw == AVAudioSession.InterruptionType.began.rawValue
             self.clearPlayback()
             self.engine.stop()
-            if self.enabled { self.sendStatus() }
+            if self.enabled {
+                if !self.interrupted { self.restoreAudio() }
+                self.sendStatus()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, self.enabled, !self.restoring else { return }
+            self.restoreAudio()
+            self.sendStatus()
         }
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.microphoneInjectionCapabilitiesChangeNotification,
@@ -48,7 +82,7 @@ final class PCMicrophoneReceiver {
     }
 
     var available: Bool {
-        enabled && listenerReady && setupError == nil && !interrupted &&
+        enabled && listenerReady && !restoring && setupError == nil && !interrupted &&
         AVAudioApplication.shared.microphoneInjectionPermission == .granted &&
         AVAudioSession.sharedInstance().isMicrophoneInjectionAvailable
     }
@@ -57,18 +91,8 @@ final class PCMicrophoneReceiver {
         guard !enabled else { return }
         let permission = await AVAudioApplication.requestMicrophoneInjectionPermission()
         setupError = nil
-        // Keep transport diagnostics available even when iOS cannot enable injection.
-        // Permission/audio failures must not masquerade as a missing USB receiver.
-        if permission == .granted {
-            do {
-                let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, options: [.mixWithOthers])
-                try session.setPreferredMicrophoneInjectionMode(.spokenAudio)
-                try session.setActive(true)
-            } catch {
-                setupError = "Audio setup failed: \(error.localizedDescription). Disable and enable the test to retry."
-            }
-        }
+        interrupted = false
+        if permission == .granted { restoreAudio() }
         do {
             let server = try PCMicrophoneListener.make()
             server.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
@@ -133,6 +157,7 @@ final class PCMicrophoneReceiver {
         guard enabled, client == nil else { connection.cancel(); return }
         client = connection
         received = 0
+        played = 0
         statusSending = false
         pending.removeAll()
         connection.stateUpdateHandler = { [weak self, weak connection] state in
@@ -156,7 +181,12 @@ final class PCMicrophoneReceiver {
     }
 
     private func sendStatus() {
-        guard enabled, listenerReady else { return }
+        guard enabled, listenerReady, !restoring else { return }
+        let session = AVAudioSession.sharedInstance()
+        if !interrupted && ProcessInfo.processInfo.systemUptime >= retryAfter &&
+            (setupError != nil || session.preferredMicrophoneInjectionMode != .spokenAudio) {
+            restoreAudio()
+        }
         let ready = available
         if ready != wasAvailable { clearPlayback(); wasAvailable = ready }
         let permission = AVAudioApplication.shared.microphoneInjectionPermission
@@ -171,7 +201,7 @@ final class PCMicrophoneReceiver {
         } else if !ready {
             message = "USB connected; no compatible voice chat exposed by iOS. Open Free Fire and enable voice chat."
         } else {
-            message = "iOS injection available; submitted \(received) audio packets. Confirm a teammate can hear the PC mic."
+            message = "iOS injection available; queued \(received), played \(played) packets."
         }
         guard let client = client, !statusSending else { return }
         let object: [String: Any] = ["protocol": 1, "available": ready, "message": message,
@@ -210,7 +240,14 @@ final class PCMicrophoneReceiver {
                 try engine.start()
             }
             // Bound scheduled audio to 120 ms; discard backlog instead of accumulating latency.
-            if queued >= 6 { clearPlayback() }
+            let now = ProcessInfo.processInfo.systemUptime
+            if queued >= 6 {
+                // Drop a burst without restarting a healthy, high-latency output.
+                guard now - lastProgress > 0.75 else { return }
+                clearPlayback()
+                engine.stop()
+                try engine.start()
+            }
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480),
                   let samples = buffer.floatChannelData?[0] else { return }
             buffer.frameLength = 480
@@ -222,10 +259,13 @@ final class PCMicrophoneReceiver {
                 }
             }
             let epoch = generation
+            if queued == 0 { lastProgress = now }
             queued += 1
             player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 DispatchQueue.main.async {
                     guard let self = self, self.generation == epoch else { return }
+                    self.played += 1
+                    self.lastProgress = ProcessInfo.processInfo.systemUptime
                     self.queued = max(0, self.queued - 1)
                 }
             }
@@ -233,9 +273,10 @@ final class PCMicrophoneReceiver {
             received += 1
         } catch {
             clearPlayback()
-            message = "Audio playback failed: \(error.localizedDescription)"
-            NSLog("[PCMicrophoneReceiver] %@", message)
-            if let client = client { disconnect(client) }
+            engine.stop()
+            setupError = "Playback paused, retrying: \(error.localizedDescription)"
+            retryAfter = ProcessInfo.processInfo.systemUptime + 1
+            sendStatus()
         }
     }
 }

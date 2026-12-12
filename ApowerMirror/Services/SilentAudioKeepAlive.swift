@@ -87,7 +87,7 @@ public final class SilentAudioKeepAlive {
         if shouldPlay {
             do {
                 let session = AVAudioSession.sharedInstance()
-                try session.setCategory(.playback, options: [.mixWithOthers, .allowBluetooth, .allowBluetoothA2DP, .allowAirPlay])
+                try session.setCategory(.playback, options: [.mixWithOthers])
                 try session.setActive(true)
                 if audioPlayer == nil {
                     prepareSilentPlayer()
@@ -210,7 +210,7 @@ public final class SilentAudioKeepAlive {
 
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, options: [.mixWithOthers, .allowBluetooth, .allowBluetoothA2DP, .allowAirPlay])
+            try session.setCategory(.playback, options: [.mixWithOthers])
             try session.setActive(true)
             if audioPlayer == nil {
                 prepareSilentPlayer()
