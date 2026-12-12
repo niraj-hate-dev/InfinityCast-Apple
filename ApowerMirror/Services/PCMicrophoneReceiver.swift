@@ -27,6 +27,8 @@ final class PCMicrophoneReceiver {
     private var restoring = false
     private var played: UInt64 = 0
     private var lastProgress: TimeInterval = 0
+    private var lastVoice: TimeInterval?
+    private var routeRecovery: DispatchWorkItem?
 
     private func restoreAudio() {
         guard !restoring, !interrupted,
@@ -69,8 +71,18 @@ final class PCMicrophoneReceiver {
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             guard let self = self, self.enabled, !self.restoring else { return }
-            self.restoreAudio()
-            self.sendStatus()
+            // Voice chat can generate several route changes for one transition.
+            // Leave healthy playback alone and allow the new route to settle.
+            self.routeRecovery?.cancel()
+            let recovery = DispatchWorkItem { [weak self] in
+                guard let self = self, self.enabled, !self.interrupted else { return }
+                if !self.engine.isRunning && self.queued > 0 {
+                    self.clearPlayback()
+                }
+                self.sendStatus()
+            }
+            self.routeRecovery = recovery
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: recovery)
         }
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.microphoneInjectionCapabilitiesChangeNotification,
@@ -131,6 +143,8 @@ final class PCMicrophoneReceiver {
     }
 
     func stop() {
+        routeRecovery?.cancel()
+        routeRecovery = nil
         enabled = false
         listenerReady = false
         setupError = nil
@@ -158,6 +172,7 @@ final class PCMicrophoneReceiver {
         client = connection
         received = 0
         played = 0
+        lastVoice = nil
         statusSending = false
         pending.removeAll()
         connection.stateUpdateHandler = { [weak self, weak connection] state in
@@ -201,7 +216,8 @@ final class PCMicrophoneReceiver {
         } else if !ready {
             message = "USB connected; no compatible voice chat exposed by iOS. Open Free Fire and enable voice chat."
         } else {
-            message = "iOS injection available; queued \(received), played \(played) packets."
+            let signal = lastVoice.map { ProcessInfo.processInfo.systemUptime - $0 < 2 } ?? false
+            message = "PC mic: \(signal ? "signal" : "quiet") | submitted \(received), played \(played)"
         }
         guard let client = client, !statusSending else { return }
         let object: [String: Any] = ["protocol": 1, "available": ready, "message": message,
@@ -256,6 +272,7 @@ final class PCMicrophoneReceiver {
                 for i in 0..<480 {
                     let value = UInt16(bytes[i * 2]) | (UInt16(bytes[i * 2 + 1]) << 8)
                     samples[i] = Float(Int16(bitPattern: value)) / 32768.0
+                    if abs(samples[i]) > 0.005 { lastVoice = now }
                 }
             }
             let epoch = generation
